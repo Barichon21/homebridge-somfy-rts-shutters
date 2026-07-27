@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 (2026-07-16) — publication MQTT des états
+
+- **Publication MQTT (optionnelle)** : chaque volet muni d'un `mqttId` publie son état
+  stabilisé (retained) sur `<topicPrefix>/<mqttId>/etat` — `BAISSES` (0 %), `RELEVES`
+  (100 %) ou `PARTIEL` (intermédiaire) — à chaque immobilisation et au démarrage, pour
+  alimenter tableaux de bord et automatisations. Bloc `mqtt` au niveau plateforme
+  (`broker`, `username`, `password`, `topicPrefix` par défaut `home/stores`). Sans bloc
+  `mqtt` ni `mqttId`, rien n'est publié ; une panne du broker n'affecte jamais le
+  pilotage (connexion non bloquante, reconnexion automatique).
+
 ## 0.4.0 (2026-07-15) — « transmission-aware »
 
 - **Chronométrage ancré sur l'ACK** : le chrono d'un mouvement démarre quand le RFXtrx

@@ -174,6 +174,26 @@ export class ShutterAccessory {
     });
 
     this.syncCharacteristics();
+
+    // Publish the initial (restored) state so the retained MQTT topic — and any tile
+    // reading it — has a value from the first cycle, before any movement.
+    this.publishState();
+  }
+
+  /**
+   * Publish the settled state to MQTT (retained), if this shutter has an mqttId.
+   * BAISSES (closed, 0%) / RELEVES (open, 100%) / PARTIEL (intermediate). Called on
+   * every settle (STOPPED) and once at startup. Optimistic by nature: it reflects the
+   * last commanded/simulated position, never a real physical readback (RTS is one-way).
+   */
+  private publishState() {
+    const mqttId = this.shutter.mqttId;
+    if (!mqttId) {
+      return;
+    }
+    const pos = this.state.currentPosition;
+    const etat = pos <= 5 ? 'BAISSES' : pos >= 95 ? 'RELEVES' : 'PARTIEL';
+    this.platform.publishStoreState(mqttId, etat);
   }
 
   private setTargetPosition(value: CharacteristicValue, callback: CharacteristicSetCallback) {
@@ -590,6 +610,8 @@ export class ShutterAccessory {
       this.platform.api.updatePlatformAccessories([this.accessory]);
       // Settled state: let group accessories re-average their members.
       this.platform.notifyShutterSettled(this.shutter.deviceId);
+      // Settled = final position for this move: mirror it to MQTT for dashboards.
+      this.publishState();
     }
   }
 }

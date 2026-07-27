@@ -1,7 +1,7 @@
 {
   "displayName": "Homebridge Somfy RTS Shutters (RFXCOM)",
   "name": "homebridge-somfy-rts-shutters",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Homebridge plugin exposing Somfy RTS roller shutters (via an RFXtrx433E dongle) as native HomeKit WindowCovering accessories. Converts the target position (%) into an up/down RTS command duration to simulate absolute positioning.",
   "license": "MIT",
   "main": "dist/index.js",
@@ -25,6 +25,7 @@
     "windowcovering"
   ],
   "dependencies": {
+    "mqtt": "^5.10.0",
     "rfxcom": "^2.6.1"
   },
   "devDependencies": {

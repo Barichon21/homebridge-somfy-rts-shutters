@@ -238,6 +238,37 @@ Comportement (« dispatch hybride ») :
   déclencherait sa position favorite « my »).
 - Quand un membre bouge individuellement, le groupe affiche la **moyenne** de ses membres.
 
+## Publication MQTT des états (optionnel)
+
+Chaque volet peut publier son état stabilisé sur MQTT (message *retained*), pour un
+tableau de bord (Grafana…) ou des automatisations externes. C'est purement sortant : le
+plugin publie sa position simulée, il ne lit rien en retour (le RTS reste unidirectionnel).
+
+Ajoute un bloc `mqtt` au niveau de la plateforme, et un `mqttId` sur chaque volet à publier :
+
+```json
+{
+  "platform": "SomfyRTSShutters",
+  "tty": "/dev/cu.usbserial-XXXXXXXX",
+  "mqtt": {
+    "broker": "mqtt://127.0.0.1:1883",
+    "username": "mqtt",
+    "password": "…",
+    "topicPrefix": "home/stores"
+  },
+  "shutters": [
+    { "name": "Volet Salon", "deviceId": "0x00001/1", "mqttId": "salon",
+      "openDurationSeconds": 25, "closeDurationSeconds": 24 }
+  ]
+}
+```
+
+Le volet publie alors sur `home/stores/salon/etat` la valeur `BAISSES` (fermé, 0 %),
+`RELEVES` (ouvert, 100 %) ou `PARTIEL` (position intermédiaire), à chaque immobilisation
+et une fois au démarrage. Un volet sans `mqttId` ne publie jamais ; sans bloc `mqtt`, la
+fonctionnalité est désactivée. Une panne du broker n'affecte pas le pilotage des volets
+(connexion non bloquante, reconnexion automatique).
+
 ## Limites connues
 
 - Pas de retour de position réel : si le volet est aussi actionné par sa télécommande

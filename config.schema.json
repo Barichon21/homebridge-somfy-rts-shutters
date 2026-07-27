@@ -69,6 +69,12 @@
                 "type": "string"
               },
               "description": "For a group remote paired on several motors: deviceIds of the member shutters. Their simulated positions follow every group command (no extra RF), and this accessory shows the average of its members."
+            },
+            "mqttId": {
+              "title": "MQTT id (optional)",
+              "type": "string",
+              "placeholder": "salon",
+              "description": "If set, this shutter publishes its settled state (retained) to <MQTT topic prefix>/<mqttId>/etat as BAISSES / RELEVES / PARTIEL. Requires the MQTT section below. Leave empty to disable publishing for this shutter."
             }
           },
           "required": [
@@ -77,6 +83,32 @@
             "openDurationSeconds",
             "closeDurationSeconds"
           ]
+        }
+      },
+      "mqtt": {
+        "title": "MQTT state publishing (optional)",
+        "type": "object",
+        "description": "Publish each shutter's settled state (retained) to MQTT, for dashboards or automations. Only shutters that have an 'MQTT id' set will publish.",
+        "properties": {
+          "broker": {
+            "title": "Broker URL",
+            "type": "string",
+            "placeholder": "mqtt://127.0.0.1:1883"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          },
+          "password": {
+            "title": "Password",
+            "type": "string"
+          },
+          "topicPrefix": {
+            "title": "Topic prefix",
+            "type": "string",
+            "default": "home/stores",
+            "description": "Topics are <prefix>/<mqttId>/etat. Default home/stores."
+          }
         }
       }
     },

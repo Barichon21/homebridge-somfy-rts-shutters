@@ -8,6 +8,7 @@ import {
   Characteristic,
 } from 'homebridge';
 import rfxcom from 'rfxcom';
+import mqtt from 'mqtt';
 
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings';
 import { ShutterAccessory } from './accessories/shutterAccessory';
@@ -43,12 +44,27 @@ export interface ShutterConfig {
    * (no extra RF), and the group reflects the average of its members.
    */
   members?: string[];
+  /**
+   * If set, this shutter publishes its settled state (retained) to MQTT on
+   * `<mqtt.topicPrefix>/<mqttId>/etat` (BAISSES / RELEVES / PARTIEL). Requires the
+   * platform-level `mqtt` block. Shutters without an mqttId never publish.
+   */
+  mqttId?: string;
+}
+
+/** Optional MQTT publishing of settled shutter states (for dashboards/automations). */
+export interface MqttConfig {
+  broker: string;            // e.g. "mqtt://127.0.0.1:1883"
+  username?: string;
+  password?: string;
+  topicPrefix?: string;      // default "home/stores"
 }
 
 export interface SomfyRTSPlatformConfig extends PlatformConfig {
   tty: string;
   debug?: boolean;
   shutters?: ShutterConfig[];
+  mqtt?: MqttConfig;
 }
 
 export class SomfyRTSShuttersPlatform implements DynamicPlatformPlugin {
@@ -57,6 +73,9 @@ export class SomfyRTSShuttersPlatform implements DynamicPlatformPlugin {
 
   public readonly accessories: PlatformAccessory[] = [];
   public rfxcom?: typeof rfxcom.RfxCom;
+
+  /** Optional MQTT client — undefined unless a `mqtt` block is configured. */
+  private mqttClient?: mqtt.MqttClient;
 
   /** Live shutter handlers by deviceId — lets group accessories reach their members. */
   public readonly shutterHandlers: Map<string, ShutterAccessory> = new Map();
@@ -122,9 +141,52 @@ export class SomfyRTSShuttersPlatform implements DynamicPlatformPlugin {
       this.rfxcom = undefined;
     }
 
+    this.connectMqtt();
+
     this.api.on('didFinishLaunching', () => {
       this.discoverShutters();
       this.cleanStaleAccessories();
+    });
+  }
+
+  /** Connect to MQTT if configured. Non-fatal: any failure just disables publishing. */
+  private connectMqtt() {
+    const cfg = this.config.mqtt;
+    if (!cfg?.broker) {
+      return;
+    }
+    try {
+      this.mqttClient = mqtt.connect(cfg.broker, {
+        username: cfg.username,
+        password: cfg.password,
+        reconnectPeriod: 5000,
+        clientId: `somfy-rts-${Math.random().toString(16).slice(2, 8)}`,
+      });
+      this.mqttClient.on('connect', () =>
+        this.log.info(`MQTT connecté (${cfg.broker}) — publication des états de volets activée.`));
+      // Without an 'error' listener a broker outage would throw and crash the bridge.
+      this.mqttClient.on('error', (err: Error) => this.log.warn('MQTT error:', err?.message ?? err));
+    } catch (err) {
+      this.log.error(`Could not connect to MQTT broker ${cfg.broker}:`, (err as Error)?.message ?? err);
+      this.mqttClient = undefined;
+    }
+  }
+
+  /**
+   * Publish a shutter's settled state (retained) to `<topicPrefix>/<mqttId>/etat`.
+   * No-op when MQTT is not configured. Messages emitted before the connection is up
+   * are buffered by mqtt.js and flushed on connect.
+   */
+  publishStoreState(mqttId: string, etat: string) {
+    if (!this.mqttClient) {
+      return;
+    }
+    const prefix = (this.config.mqtt?.topicPrefix ?? 'home/stores').replace(/\/$/, '');
+    const topic = `${prefix}/${mqttId}/etat`;
+    this.mqttClient.publish(topic, etat, { qos: 1, retain: true }, (err) => {
+      if (err) {
+        this.log.warn(`MQTT publish ${topic} failed:`, err.message);
+      }
     });
   }
 

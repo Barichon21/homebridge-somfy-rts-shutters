@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1 (2026-07-27)
+
+- Ajout du keyword `supports-hap` dans `package.json` (transport HAP déclaré, requis par
+  la vérification Homebridge).
+
 ## 0.5.0 (2026-07-16) — publication MQTT des états
 
 - **Publication MQTT (optionnelle)** : chaque volet muni d'un `mqttId` publie son état

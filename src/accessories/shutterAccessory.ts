@@ -137,6 +137,11 @@ export class ShutterAccessory {
 
     // Optional StatusFault: raised when a command definitively failed to transmit
     // (after retries), cleared on the next confirmed transmission. 0=no fault, 1=fault.
+    // StatusFault is not in the HAP definition of WindowCovering (Eve shows it, the Home
+    // app ignores it): declare it as optional on this service first, otherwise HAP-NodeJS
+    // logs "Characteristic not in required or optional characteristic section" each time
+    // a new shutter accessory is created. Harmless on a cached accessory that has it already.
+    this.service.addOptionalCharacteristic(this.platform.Characteristic.StatusFault);
     this.service
       .getCharacteristic(this.platform.Characteristic.StatusFault)
       .on('get', (callback: CharacteristicGetCallback) => callback(null, this.fault ? 1 : 0));

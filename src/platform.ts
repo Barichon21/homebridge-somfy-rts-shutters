@@ -12,6 +12,7 @@ import mqtt from 'mqtt';
 
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings';
 import { ShutterAccessory } from './accessories/shutterAccessory';
+import { toHomeKitName } from './homekitName';
 
 /**
  * Outcome of an RFY command, as reported by the RFXtrx:
@@ -238,21 +239,50 @@ export class SomfyRTSShuttersPlatform implements DynamicPlatformPlugin {
         continue;
       }
 
+      const name = this.homeKitName(shutter);
       const uuid = this.shutterUuid(shutter);
       const existingAccessory = this.accessories.find((accessory) => accessory.UUID === uuid);
 
       if (existingAccessory) {
         existingAccessory.context.shutter = shutter;
+        // The UUID derives from the deviceId, so a shutter renamed in the config keeps
+        // its cached accessory, and with it the name it was first registered with.
+        if (existingAccessory.displayName !== name) {
+          this.log.info(`Renaming cached accessory "${existingAccessory.displayName}" to "${name}"`);
+          this.renameAccessory(existingAccessory, name);
+        }
         new ShutterAccessory(this, existingAccessory);
         this.api.updatePlatformAccessories([existingAccessory]);
       } else {
-        this.log.info('Adding new shutter accessory:', shutter.name);
-        const accessory = new this.api.platformAccessory(shutter.name, uuid);
+        this.log.info('Adding new shutter accessory:', name);
+        const accessory = new this.api.platformAccessory(name, uuid);
         accessory.context.shutter = shutter;
         new ShutterAccessory(this, accessory);
         this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
         this.accessories.push(accessory);
       }
+    }
+  }
+
+  /** The configured name, adjusted (with a warning) if HomeKit would reject it. */
+  private homeKitName(shutter: ShutterConfig): string {
+    const name = toHomeKitName(shutter.name) || toHomeKitName(`Volet ${shutter.deviceId}`);
+    if (name !== shutter.name) {
+      this.log.warn(
+        `Shutter name "${shutter.name}" is not a valid HomeKit name (it must start and end with a letter ` +
+        `or a digit, without emojis or special symbols): exposed as "${name}". Rename it in the config to choose another name.`,
+      );
+    }
+    return name;
+  }
+
+  private renameAccessory(accessory: PlatformAccessory, name: string) {
+    if (typeof accessory.updateDisplayName === 'function') {
+      accessory.updateDisplayName(name);
+    } else {
+      // Homebridge 1.8 has no updateDisplayName(): set the same two fields it would.
+      accessory.displayName = name;
+      accessory._associatedHAPAccessory.displayName = name;
     }
   }
 

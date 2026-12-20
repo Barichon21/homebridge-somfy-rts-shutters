@@ -95,8 +95,12 @@ export class ShutterAccessory {
     // Register even when not operational, so group membership stays resolvable.
     this.platform.registerShutterHandler(this.shutter.deviceId, this);
 
+    // accessory.displayName is the configured name, already made HomeKit-valid and synced
+    // by the platform. A cached accessory would otherwise keep, in its AccessoryInformation
+    // Name, the name it was first registered with, even after a rename in the config.
     this.accessory
       .getService(this.platform.Service.AccessoryInformation)!
+      .setCharacteristic(this.platform.Characteristic.Name, this.accessory.displayName)
       .setCharacteristic(this.platform.Characteristic.Manufacturer, 'Somfy')
       .setCharacteristic(this.platform.Characteristic.Model, 'RTS (via RFXCOM RFY)')
       .setCharacteristic(this.platform.Characteristic.SerialNumber, this.shutter.deviceId);
@@ -105,7 +109,7 @@ export class ShutterAccessory {
       this.accessory.getService(this.platform.Service.WindowCovering) ||
       this.accessory.addService(this.platform.Service.WindowCovering);
 
-    this.service.setCharacteristic(this.platform.Characteristic.Name, this.shutter.name);
+    this.service.setCharacteristic(this.platform.Characteristic.Name, this.accessory.displayName);
 
     this.service
       .getCharacteristic(this.platform.Characteristic.CurrentPosition)

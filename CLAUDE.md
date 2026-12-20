@@ -13,6 +13,11 @@ envoie un `stop` au bon moment pour les positions intermédiaires.
 ## État du code (compilé et relu le 2026-07-04, prêt pour le jour J)
 
 - `npm install && npm run build` passent sans erreur (Node 24, `rfxcom@2.6.2`).
+  Node 26 vérifié le 2026-12-20 (v26.15.1, installation fraîche du paquet publié) : le
+  binding série `@serialport/bindings-cpp` embarque un prébuild **N-API**
+  (`node.napi.node`), ABI stable entre majeures de Node → aucune recompilation
+  nécessaire. Pour tester une future majeure sans toucher au Node système (qui fait
+  tourner Homebridge) : `npx -y -p node@<N> node <script>` dans un dossier isolé.
   L'arborescence a été réorganisée pour correspondre au tsconfig : sources dans
   `src/` (+ `src/accessories/`), helpers dans `scripts/`.
 - Un bug du repo d'origine a été corrigé volontairement dans notre version : les durées

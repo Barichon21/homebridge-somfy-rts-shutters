@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.2 (2026-12-20)
+
+- **Compatibilité Node.js 26** déclarée (`engines.node` : `^20 || ^22 || ^24 || ^26`).
+  Aucun changement de code : vérifié sous Node 26.15.1 par installation fraîche du
+  paquet — le binding série natif (`@serialport/bindings-cpp`, build **N-API**, donc ABI
+  stable entre versions de Node) se charge et s'exécute sans recompilation, le plugin
+  s'enregistre et s'instancie sans erreur. Supprime l'avertissement `EBADENGINE` à
+  l'installation sous Node 26 (et l'échec d'installation avec `engine-strict=true`).
+
 ## 0.5.1 (2026-07-27)
 
 - Ajout du keyword `supports-hap` dans `package.json` (transport HAP déclaré, requis par

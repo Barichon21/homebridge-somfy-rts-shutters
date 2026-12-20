@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.4 (2026-12-20)
+
+- **Plus d'avertissement HAP-NodeJS sur `Status Fault`** à la création d'un volet :
+  `[<volet>@@Status Fault] Characteristic not in required or optional characteristic
+  section for service WindowCovering. Adding anyway.` `StatusFault` ne fait pas partie de
+  la définition HAP de WindowCovering ; elle est désormais déclarée comme optionnelle sur
+  le service avant d'être ajoutée. Comportement inchangé : l'indicateur de panne
+  d'émission reste visible dans Eve (ignoré par l'app Maison), et les volets déjà en
+  cache, qui l'ont déjà, ne sont pas modifiés.
+
 ## 0.5.3 (2026-12-20)
 
 - **Renommer un volet dans la config renomme enfin l'accessoire en cache.** L'UUID

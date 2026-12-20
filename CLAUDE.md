@@ -36,6 +36,12 @@ envoie un `stop` au bon moment pour les positions intermédiaires.
   raisonne en **direction logique** (position qui monte = ouverture) ; la commande RF
   `up`/`down` n'est dérivée qu'au moment de l'envoi (`reversed` ne fait qu'inverser la
   commande, jamais les durées ni l'estimation).
+- Noms (v0.5.3) : le nom exposé à HomeKit est `accessory.displayName`, calculé par la
+  plateforme (`toHomeKitName`, règle HAP-NodeJS 2.3) et resynchronisé à chaque démarrage
+  sur l'accessoire en cache (l'UUID dérive du `deviceId` : un renommage dans la config ne
+  crée pas de nouvel accessoire). Les logs gardent le nom brut de la config. Banc de test
+  réaliste : vrai Homebridge (`homebridge -U <stockage> -P <dossier de plugins> -I`) avec
+  un `tty` bidon — le plugin enregistre quand même ses accessoires.
 - `rfxcom@^2.6.1` est requis (2.6.0 = premier support du nouveau matériel RFX-433,
   firmwareType 0x14). Ne pas rétrograder.
 - Note npm : `@serialport/bindings-cpp` a un script d'install natif (`node-gyp-build`)

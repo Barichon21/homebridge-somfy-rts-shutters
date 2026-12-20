@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.3 (2026-12-20)
+
+- **Renommer un volet dans la config renomme enfin l'accessoire en cache.** L'UUID
+  dérive du `deviceId` : l'accessoire en cache était réutilisé avec le nom de sa
+  première inscription (nom d'accessoire et caractéristique `Name` de
+  l'AccessoryInformation), seul le service WindowCovering suivait la config. Un ancien
+  nom invalide comme « Stores (all) » continuait donc de déclencher
+  `HAP-NodeJS WARNING … invalid 'Name'` à chaque démarrage, même corrigé dans la config.
+  Au redémarrage, le nom en cache est mis à jour (log « Renaming cached accessory ») ;
+  l'avertissement apparaît une dernière fois au chargement de l'ancien cache, puis plus
+  du tout.
+- **Noms conformes HomeKit** : un nom qui ne commence ou ne finit pas par une lettre ou
+  un chiffre, ou qui contient un emoji ou un symbole non supporté, est ajusté avec un
+  avertissement (« Stores (all) » → « Stores all ») au lieu d'être exposé tel quel
+  (règle de HAP-NodeJS 2.3 / Homebridge 2.5).
+- Homebridge 1.8 (sans `updateDisplayName()`) reste supporté.
+
 ## 0.5.2 (2026-12-20)
 
 - **Compatibilité Node.js 26** déclarée (`engines.node` : `^20 || ^22 || ^24 || ^26`).

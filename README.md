@@ -170,6 +170,16 @@ node scripts/jog.js /dev/cu.usbserial-XXXXXXXX 0x0A1B2C/1 erase
 Les durées acceptent les décimales (précision au dixième de seconde recommandée pour
 des positions intermédiaires justes).
 
+### `name`
+
+HomeKit exige un nom qui **commence et finit par une lettre ou un chiffre** ; au milieu,
+seuls lettres, chiffres, espaces, apostrophes et `& ! . _ : ; ( ) / , -` sont admis (pas
+d'emoji). Un nom hors règle est ajusté automatiquement, avec un avertissement dans les
+logs : « Stores (all) » devient « Stores all ». Renommer un volet dans la config renomme
+aussi l'accessoire déjà en cache au redémarrage suivant (même `deviceId`, donc pièces et
+automatisations conservées). L'app Maison peut garder le nom qu'elle connaît déjà :
+renomme-le aussi dans Maison si besoin.
+
 ### `reversed`
 
 À activer si la commande RF `up` **ferme** le volet au lieu de l'ouvrir (câblage ou

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.7 (2026-12-29)
+
+La 0.5.6 n'a pas été publiée sur npm : cette version apporte aussi ses corrections.
+
+- **Une trame de groupe refusée ne fait plus croire que les volets ont bougé.** Sur « tout
+  fermer » ou « tout ouvrir », chaque membre lançait son chrono dès la demande. Si le
+  RFXtrx refusait la trame trois fois, seul le groupe revenait en arrière : les membres
+  affichaient leur nouvelle position, puis le groupe aussi. Le chrono des membres démarre
+  maintenant avec celui du groupe, à la confirmation de la trame, et ils reviennent en
+  arrière avec lui si elle est perdue. Même règle pour `forceCloseAtStartup`, qui
+  affichait « fermé » même après un refus et ignorait les membres d'un groupe.
+- **Un ordre refusé ne change plus rien au mouvement en cours.** Un volet en route vers
+  50 % perdait son `stop` dès qu'un nouvel ordre arrivait, même refusé ensuite : il filait
+  jusqu'à la butée. Il s'arrête désormais à 50 %, et Maison l'affiche.
+- **Un groupe n'écrase plus l'ordre donné entre-temps à un seul volet**, que sa trame soit
+  ré-émise après un refus ou que ses membres soient commandés un par un (scène « groupe à
+  50 %, un volet à 0 % »).
+- **Plus de `stop` vers un volet à l'arrêt, qui l'envoie sur sa position favorite « my »**,
+  quand HoldPosition suit de près un ordre refusé, ou vise un groupe dont seuls certains
+  membres bougent.
+- Un groupe affiche toujours la moyenne de ses membres une fois qu'ils sont tous à l'arrêt.
+
 ## 0.5.6 (2026-12-29)
 
 - **Plus de `stop` en double quand le RFXtrx confirme tard.** Il émet les trames une par

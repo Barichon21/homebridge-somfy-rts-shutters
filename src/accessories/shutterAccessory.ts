@@ -18,6 +18,44 @@ type RtsDirection = 'up' | 'down';
  */
 const ACK_FALLBACK_MS = 13000;
 
+/** A run of the motor, started by a confirmed frame: its position is estimated from it. */
+interface Run {
+  target: number;
+  /** Logical direction of the move: true = position increasing (opening). With `reversed` the
+   *  RTS command sent may be the opposite one, so position estimation must never be derived
+   *  from the command direction. */
+  increasing: boolean;
+  startPosition: number;
+  startedAt: number;
+  fullDurationSeconds: number;
+  /** An intermediate position needs a stop from us; at 0 and 100 the motor stops by itself. */
+  timedStop: boolean;
+}
+
+/** A move already shown in HomeKit, while its frame awaits the box's confirmation. */
+interface PendingMove {
+  command: RtsDirection;
+  increasing: boolean;
+  /** The box refused the frame, which waits to be sent again: no motor has received it. */
+  refused: boolean;
+  /** The frame went out: the motor starts now. */
+  begin: () => void;
+  /** The frame never went out: the motor goes on with what it was doing. Returns false if a
+   *  newer order already took over. */
+  rollBack: () => boolean;
+}
+
+/** What becomes of a frame, as the box tells it. */
+interface CommandHooks {
+  onAck?: () => void;
+  /** true: the box refused the frame, which waits to be sent again. false: it is sent again. */
+  onRefused?: (refused: boolean) => void;
+  /** Called before the frame is sent again. Returns false to give it up. */
+  onRetry?: () => boolean;
+  /** The frame is lost, or was refused and is out of date. */
+  onFail?: () => void;
+}
+
 interface PersistedState {
   currentPosition: number;
   targetPosition: number;
@@ -46,23 +84,20 @@ export class ShutterAccessory {
 
   private state: PersistedState;
 
-  private moveTimeout?: ReturnType<typeof setTimeout>;
-  private moveStartedAt = 0;
-  private moveStartPosition = 0;
-  /** Logical direction of the move: true = position increasing (opening). With
-   *  `reversed` the RTS command sent may be the opposite one, so position
-   *  estimation must never be derived from the command direction. */
-  private moveIncreasing: boolean | null = null;
-  private moveFullDurationSeconds = 0;
-  /** Bumped on every state-machine transition: in-flight response hooks (ACK anchor,
+  /** What the motor is doing, as far as confirmed frames tell. A newer order only replaces it
+   *  once its own frame is confirmed: until then, or if it is refused, the run goes on. */
+  private run?: Run;
+  /** Fires at the end of the run. */
+  private runTimer?: ReturnType<typeof setTimeout>;
+  /** The newest order, while its frame is in flight (own frame, or the one of a group). */
+  private pending?: PendingMove;
+  /** Bumped by every newer order and every rollback: in-flight response hooks (ACK anchor,
    *  retry, rollback) check it so a superseded move can no longer mutate the state. */
   private moveGeneration = 0;
   /** True while the last command definitively failed to transmit (StatusFault). */
   private fault = false;
-  /** Pending timers of a paced group dispatch, cancellable by Hold or a new command. */
-  private dispatchTimers: ReturnType<typeof setTimeout>[] = [];
-  /** A movement frame is in flight, awaiting the box's ACK (run timer not started). */
-  private pendingAck = false;
+  /** This shutter's turn in a paced group dispatch, dropped by any newer order. */
+  private dispatchTimer?: ReturnType<typeof setTimeout>;
   /** Safety net while waiting for an ACK: a mute box must not freeze the accessory. */
   private ackFallbackTimer?: ReturnType<typeof setTimeout>;
 
@@ -171,21 +206,11 @@ export class ShutterAccessory {
 
     this.platform.rfxcom.on('ready', () => {
       if (this.shutter.forceCloseAtStartup) {
-        // The command that physically closes this shutter ("down", unless reversed).
-        const closeCommand: RtsDirection = this.shutter.reversed ? 'up' : 'down';
-        this.platform.log.info(`[${this.shutter.name}] forceCloseAtStartup: sending full "${closeCommand}" (close)`);
-        this.sendCommand(closeCommand);
-        this.moveIncreasing = false;
-        this.moveStartedAt = Date.now();
+        this.platform.log.info(`[${this.shutter.name}] forceCloseAtStartup: closing`);
         // Real position is unknown (that is the point of the forced close): assume the
         // worst case, a full run from 100%, so the estimate stays coherent if interrupted.
-        this.moveStartPosition = 100;
         this.state.currentPosition = 100;
-        this.state.targetPosition = 0;
-        this.moveFullDurationSeconds = this.shutter.closeDurationSeconds;
-        this.setPositionState(this.platform.Characteristic.PositionState.DECREASING);
-        this.scheduleStop(this.shutter.closeDurationSeconds * 1000, 0);
-        this.syncCharacteristics();
+        this.startMove(0, this.members());
       }
     });
 
@@ -226,8 +251,6 @@ export class ShutterAccessory {
     const isGroup = (this.shutter.members?.length ?? 0) > 0;
     const fullRun = target === 0 || target === 100;
 
-    this.clearDispatchTimers();
-
     if (isGroup && !fullRun) {
       // Intermediate group target: one shared RF frame + one shared stop cannot land
       // members that start from different positions on the same percentage (motors all
@@ -236,275 +259,314 @@ export class ShutterAccessory {
       // The group accessory only simulates (no RF) and re-averages as members settle.
       // Dispatches are paced 250 ms apart so the box's transmit queue never piles up
       // (harmless for precision: each member's clock starts on its own ACK).
-      this.startSimulatedMove(target, false);
-      let delayMs = 0;
-      this.forEachMember((member) => {
-        this.dispatchTimers.push(setTimeout(() => member.moveTo(target), delayMs));
-        delayMs += 250;
-      });
+      this.prepareMove(target, false)?.begin();
+      this.dispatchMove(this.members(), target);
     } else {
       // Full runs (and non-group shutters): end limits make a single frame exact for
       // every member regardless of starting position — keep the synchronized ballet.
-      this.startSimulatedMove(target, true);
-      this.forEachMember((member) => member.followMove(target));
+      this.startMove(target, this.members());
     }
 
     callback();
+  }
+
+  /** Group support: commands these members one by one, paced 250 ms apart. */
+  private dispatchMove(members: ShutterAccessory[], target: number) {
+    members.forEach((member, index) => {
+      clearTimeout(member.dispatchTimer);
+      member.dispatchTimer = setTimeout(() => member.moveTo(target), index * 250);
+    });
   }
 
   /**
    * Group support: individually dispatched move — the member emits its own RF command
    * and timed stop, so it genuinely reaches the requested position.
    */
-  moveTo(target: number) {
+  private moveTo(target: number) {
     if (!this.operational) {
       this.platform.log.warn(`[${this.shutter.name}] Ignoring group-dispatched move to ${target}%: shutter is not operational.`);
       return;
     }
     this.platform.log.debug(`[${this.shutter.name}] Group-dispatched move to ${target}%`);
-    this.startSimulatedMove(target, true);
+    this.startMove(target);
   }
 
   /**
-   * Group support: mirror a movement commanded through a group remote. Updates this
-   * shutter's simulated position with its own calibrated timings, without emitting RF.
-   */
-  followMove(target: number) {
-    this.platform.log.debug(`[${this.shutter.name}] Following group move to ${target}%`);
-    this.startSimulatedMove(target, false);
-  }
-
-  /** Group support: mirror a HoldPosition/stop issued through a group remote. */
-  followStop() {
-    const hadIntent = this.moveTimeout !== undefined || this.pendingAck;
-    this.moveGeneration++;
-    this.clearAckFallback();
-    this.pendingAck = false;
-    if (!hadIntent) {
-      return;
-    }
-    if (this.moveTimeout) {
-      clearTimeout(this.moveTimeout);
-      this.moveTimeout = undefined;
-      this.state.currentPosition = this.estimateCurrentPosition();
-    }
-    this.state.targetPosition = this.state.currentPosition;
-    this.moveIncreasing = null;
-    this.setPositionState(this.platform.Characteristic.PositionState.STOPPED);
-    this.syncCharacteristics(true);
-  }
-
-  /**
-   * Group support: when a member's state settles, a group accessory refreshes its own
-   * position to the average of its members (only while the group itself is idle).
+   * Group support: an idle group shows the average of its members once they are all at rest.
+   * Checked when a member settles, and when the group's own run ends: a member may have been
+   * refused its frame, or given another order, in the meantime.
    */
   refreshFromMembers(settledDeviceId: string) {
-    const members = this.shutter.members ?? [];
-    if (!members.includes(settledDeviceId) || this.isMoving) {
+    const ids = this.shutter.members ?? [];
+    if (this.isMoving || !(ids.includes(settledDeviceId) || settledDeviceId === this.shutter.deviceId)) {
       return;
     }
-    const positions = members
-      .map((id) => this.platform.shutterHandler(id)?.simulatedPosition)
-      .filter((p): p is number => typeof p === 'number');
-    if (positions.length === 0) {
+    const members = ids.flatMap((id) => this.platform.shutterHandler(id) ?? []);
+    if (members.length === 0 || members.some((member) => member.isMoving)) {
       return;
     }
-    const average = Math.round(positions.reduce((a, b) => a + b, 0) / positions.length);
-    if (average === this.state.currentPosition && average === this.state.targetPosition) {
-      return;
+    const average = Math.round(members.reduce((sum, member) => sum + member.simulatedPosition, 0) / members.length);
+    if (average !== this.state.currentPosition || average !== this.state.targetPosition) {
+      this.settle(average);
     }
-    this.state.currentPosition = average;
-    this.state.targetPosition = average;
-    this.setPositionState(this.platform.Characteristic.PositionState.STOPPED);
-    this.syncCharacteristics(true);
   }
 
   get simulatedPosition(): number {
     return this.state.currentPosition;
   }
 
-  private forEachMember(fn: (member: ShutterAccessory) => void) {
-    for (const id of this.shutter.members ?? []) {
+  /** The shutters a group commands (none for an ordinary shutter). */
+  private members(): ShutterAccessory[] {
+    return (this.shutter.members ?? []).flatMap((id) => {
       const member = this.platform.shutterHandler(id);
-      if (member && member !== this) {
-        fn(member);
-      } else if (!member) {
+      if (!member) {
         this.platform.log.warn(`[${this.shutter.name}] Unknown group member deviceId "${id}" — check the "members" list.`);
       }
-    }
+      return member && member !== this ? member : [];
+    });
   }
 
-  /** Shared movement engine; emitRf=false when mirroring a group command. */
-  private startSimulatedMove(target: number, emitRf: boolean) {
+  /**
+   * Shows a move in HomeKit without starting its run clock: the caller begins it once the
+   * frame is confirmed, or rolls it back if the frame is lost. emitRf=false when the frame is
+   * not this accessory's own (member following a group, group commanding its members one by
+   * one). Returns nothing when there is no move to make.
+   */
+  private prepareMove(target: number, emitRf: boolean): PendingMove | undefined {
+    clearTimeout(this.dispatchTimer);
+    this.dropRefusedMove();
+
     // Being on target in the simulation proves nothing: the motor may have been moved with
     // its own remote, which RTS never reports. A full run (0 or 100) is therefore always
     // sent: it is absolute, and a no-op on a motor already at that end limit. There is no
     // such command for an intermediate position, where the simulation has to be trusted.
     const alwaysSend = emitRf && (target === 0 || target === 100);
+    const position = this.estimateCurrentPosition();
 
-    const atRestOnTarget =
-      !this.isMoving && this.state.currentPosition === target && this.state.targetPosition === target;
-    if (atRestOnTarget && emitRf && !alwaysSend) {
+    if (position === target && !this.isMoving && !alwaysSend) {
       // Nothing to send, so not a new move: the stop that ended the last one may still be
       // waiting to be re-sent, and must not be dropped as superseded.
-      return;
+      return undefined;
+    }
+    if (position === target && emitRf && !alwaysSend) {
+      // The motor is physically running — or about to (frame in flight): it must be
+      // countered with an explicit stop.
+      this.sendCommand('stop', { onFail: this.freeze() });
+      return undefined;
     }
 
     this.moveGeneration++;
     const generation = this.moveGeneration;
+    const superseded = () => generation !== this.moveGeneration;
     this.clearAckFallback();
-
-    // If a move is already in progress, fold its elapsed progress into currentPosition
-    // before computing the new one, instead of trusting the stale snapshot.
-    const wasMoving = this.moveTimeout !== undefined;
-    const wasPending = this.pendingAck;
-    this.pendingAck = false;
-    if (this.moveTimeout) {
-      this.state.currentPosition = this.estimateCurrentPosition();
-      clearTimeout(this.moveTimeout);
-      this.moveTimeout = undefined;
-    }
-    const previousIncreasing = this.moveIncreasing;
-    this.moveIncreasing = null;
-
-    this.state.targetPosition = target;
-
-    if (this.state.currentPosition === target && !alwaysSend) {
-      // The motor may still be physically running — or about to (frame in flight):
-      // it must be countered with an explicit stop.
-      if ((wasMoving || wasPending) && emitRf) {
-        this.sendStopExpectingMotion(previousIncreasing ?? undefined);
-      }
-      this.setPositionState(this.platform.Characteristic.PositionState.STOPPED);
-      this.syncCharacteristics(wasMoving);
-      return;
-    }
 
     // Logical travel (position increasing = opening) drives the duration and the
     // HomeKit PositionState; the RTS command only depends on it and on `reversed`.
     // 100 is always an opening, even when sent again from 100.
-    const increasing = target === 100 || target > this.state.currentPosition;
-    const command: RtsDirection = increasing !== !!this.shutter.reversed ? 'up' : 'down';
-    const fullDurationSeconds =
-      increasing ? this.shutter.openDurationSeconds : this.shutter.closeDurationSeconds;
+    const increasing = target === 100 || target > position;
+    let startPosition: number | undefined;
 
+    const move: PendingMove = {
+      command: increasing !== !!this.shutter.reversed ? 'up' : 'down',
+      increasing,
+      refused: false,
+      begin: () => {
+        if (superseded()) {
+          if (!this.pending) {
+            return; // stopped since
+          }
+          // The motor obeys this frame until the newer one, still in flight, reaches it.
+        } else {
+          if (startPosition !== undefined && !this.run) {
+            return; // confirmed after the end of the run that the fallback had started
+          }
+          this.pending = undefined;
+          this.clearAckFallback();
+        }
+        startPosition ??= this.estimateCurrentPosition();
+        this.startRun({
+          target,
+          increasing,
+          startPosition,
+          startedAt: Date.now(),
+          fullDurationSeconds: increasing ? this.shutter.openDurationSeconds : this.shutter.closeDurationSeconds,
+          // Somfy RTS motors have their own end-of-travel limit switches, so when the
+          // target is a full open/close we don't need to (and shouldn't) send an explicit
+          // "stop": we just let the full run finish and mark the state as STOPPED for HomeKit.
+          timedStop: emitRf && target !== 0 && target !== 100,
+        });
+      },
+      rollBack: () => {
+        if (superseded()) {
+          return false;
+        }
+        this.moveGeneration++;
+        if (startPosition !== undefined) {
+          // The fallback had started this run, for a motor that never moved.
+          this.settle(startPosition);
+          return true;
+        }
+        this.pending = undefined;
+        this.clearAckFallback();
+        if (this.run && this.runTimer) {
+          this.state.targetPosition = this.run.target;
+          this.setPositionState(
+            this.run.increasing
+              ? this.platform.Characteristic.PositionState.INCREASING
+              : this.platform.Characteristic.PositionState.DECREASING,
+          );
+          this.syncCharacteristics();
+        } else {
+          // At rest, unless the end of its run went by while the frame was being refused.
+          this.finishRun(this.estimateCurrentPosition());
+        }
+        return true;
+      },
+    };
+
+    this.pending = move;
+    this.state.currentPosition = position;
+    this.state.targetPosition = target;
     this.setPositionState(
       increasing
         ? this.platform.Characteristic.PositionState.INCREASING
         : this.platform.Characteristic.PositionState.DECREASING,
     );
     this.syncCharacteristics();
+    return move;
+  }
 
-    const previousPosition = this.state.currentPosition;
-
-    const begin = () => {
-      if (generation !== this.moveGeneration) {
-        return; // superseded by a newer command
-      }
-      this.clearAckFallback();
-      this.pendingAck = false;
-      this.beginTiming(target, increasing, fullDurationSeconds, emitRf);
-    };
-
-    if (!emitRf) {
-      // Mirrored group move: no RF of our own, the clock starts now.
-      begin();
+  /** Sends one movement frame, which moves this shutter and, for a group, all its members. */
+  private startMove(target: number, members: ShutterAccessory[] = []) {
+    const own = this.prepareMove(target, true);
+    if (!own) {
       return;
     }
+    // Members follow the fate of the group's frame: their clocks start with the group's once
+    // it is confirmed, and they roll back with the group if it is lost.
+    const followers = members.map((member) => {
+      const move = member.prepareMove(target, false);
+      // Even without a move to make, this order replaces the member's last one.
+      return { member, move, order: move ? member.moveGeneration : ++member.moveGeneration };
+    });
+    const moves = [own, ...followers.flatMap(({ move }) => move ?? [])];
+
+    const giveUp = () => {
+      const [rolledBack] = moves.map((move) => move.rollBack());
+      if (rolledBack) {
+        this.platform.log.error(
+          `[${this.shutter.name}] "${own.command}" could not be transmitted — rolling the simulated position back to ${this.state.currentPosition}%.`,
+        );
+      }
+    };
 
     // Transmission-aware chronometry: the run timer only starts once the box confirms
     // the frame went out (ACK) — queue delays no longer eat into the timing. A frame
     // that definitively cannot be transmitted rolls the simulation back: the state
     // never pretends a motor moved when nothing was emitted.
-    this.pendingAck = true;
-    this.sendCommand(command, {
-      onAck: begin,
-      onFail: () => {
-        if (generation !== this.moveGeneration) {
-          return;
+    this.sendCommand(own.command, {
+      onAck: () => moves.forEach((move) => move.begin()),
+      onRefused: (refused) => moves.forEach((move) => {
+        move.refused = refused;
+      }),
+      onRetry: () => {
+        if (!this.isMoving && target !== 0 && target !== 100) {
+          // The run started without a confirmation is over, and its stop was sent: this
+          // frame would now start the motor again, with nobody to stop it.
+          this.setFault(true);
+          giveUp();
+          return false;
         }
-        // Nothing was emitted, so nothing moved: drop the run clock too, in case the
-        // fallback had started it (its timed stop would reach an idle motor).
-        this.moveGeneration++;
-        this.clearAckFallback();
-        this.pendingAck = false;
-        clearTimeout(this.moveTimeout);
-        this.moveTimeout = undefined;
-        this.moveIncreasing = null;
-        this.platform.log.error(
-          `[${this.shutter.name}] "${command}" could not be transmitted — rolling the simulated position back to ${previousPosition}%.`,
-        );
-        this.state.currentPosition = previousPosition;
-        this.state.targetPosition = previousPosition;
-        this.setPositionState(this.platform.Characteristic.PositionState.STOPPED);
-        this.syncCharacteristics(true);
+        const following = followers.filter(({ member, order }) => member.moveGeneration === order);
+        if (following.length === followers.length) {
+          return true;
+        }
+        // A member got a newer order in the meantime, which the group's frame would undo:
+        // command the other ones individually instead.
+        own.begin();
+        this.dispatchMove(following.map(({ member }) => member), target);
+        return false;
       },
+      onFail: giveUp,
     });
     // Safety net: a mute box must not freeze HomeKit in "moving" forever.
     this.ackFallbackTimer = setTimeout(() => {
-      if (generation !== this.moveGeneration) {
+      if (this.pending !== own) {
         return;
       }
       this.platform.log.warn(`[${this.shutter.name}] No RFXtrx response after ${ACK_FALLBACK_MS / 1000} s — starting the run timer anyway.`);
-      begin();
+      moves.forEach((move) => move.begin());
     }, ACK_FALLBACK_MS);
   }
 
-  /** Starts the calibrated run clock (called at ACK time for RF-emitting moves). */
-  private beginTiming(target: number, increasing: boolean, fullDurationSeconds: number, emitRf: boolean) {
-    this.moveIncreasing = increasing;
-    this.moveStartedAt = Date.now();
-    this.moveStartPosition = this.state.currentPosition;
-    this.moveFullDurationSeconds = fullDurationSeconds;
-
-    const deltaPercent = Math.abs(target - this.state.currentPosition);
-    const moveDurationMs = Math.round((fullDurationSeconds * 1000 * deltaPercent) / 100);
-
-    // Somfy RTS motors have their own end-of-travel limit switches, so when the
-    // target is a full open/close we don't need to (and shouldn't) send an explicit
-    // "stop": we just let the full run finish and mark the state as STOPPED for HomeKit.
-    const sendStopCommand = emitRf && target !== 0 && target !== 100;
-    this.scheduleStop(moveDurationMs, target, sendStopCommand, increasing);
+  /** Starts the calibrated run clock. There is only ever one: it replaces any previous one. */
+  private startRun(run: Run) {
+    clearTimeout(this.runTimer);
+    this.run = run;
+    const deltaPercent = run.increasing ? run.target - run.startPosition : run.startPosition - run.target;
+    this.runTimer = setTimeout(() => {
+      this.runTimer = undefined;
+      // With a newer order in flight, the motor runs on until its frame arrives.
+      if (!this.pending) {
+        this.finishRun(run.target);
+      }
+    }, Math.round((run.fullDurationSeconds * 1000 * Math.max(0, deltaPercent)) / 100));
   }
 
-  private scheduleStop(delayMs: number, finalPosition: number, sendStopCommand = false, increasing?: boolean) {
-    // Never two clocks for one move: an ACK arriving after the fallback restarts the clock,
-    // because the motor only starts now.
-    clearTimeout(this.moveTimeout);
-    this.moveTimeout = setTimeout(() => {
-      this.moveTimeout = undefined;
-      if (sendStopCommand) {
-        this.sendStopExpectingMotion(increasing);
-      }
-      this.state.currentPosition = finalPosition;
-      this.moveIncreasing = null;
-      this.setPositionState(this.platform.Characteristic.PositionState.STOPPED);
-      this.syncCharacteristics(true);
-    }, delayMs);
+  /** Ends the run at this position, with a stop if the motor needs one there. */
+  private finishRun(position: number) {
+    const run = this.run;
+    this.settle(position);
+    if (run?.timedStop && position > 0 && position < 100) {
+      this.sendCommand('stop', { onFail: this.onStopLost(run.increasing) });
+    }
+  }
+
+  /** The shutter is at rest at this position. */
+  private settle(position: number) {
+    clearTimeout(this.runTimer);
+    this.runTimer = undefined;
+    this.run = undefined;
+    this.pending = undefined;
+    this.clearAckFallback();
+    this.state.currentPosition = position;
+    this.state.targetPosition = position;
+    this.setPositionState(this.platform.Characteristic.PositionState.STOPPED);
+    this.syncCharacteristics(true);
+  }
+
+  /** Settles a moving shutter where its motor is believed to be, ahead of a stop frame that
+   *  supersedes any order in progress. Returns what to do if that frame is lost. */
+  private freeze(): () => void {
+    const increasing = (this.pending ?? this.run)?.increasing ?? false;
+    this.moveGeneration++;
+    this.settle(this.estimateCurrentPosition());
+    return this.onStopLost(increasing);
   }
 
   /**
-   * Sends a stop for a motor believed to be in motion. If the stop definitively cannot
-   * be transmitted, the motor will run to its end of travel: the state assumes that
-   * extreme instead of keeping a position the motor blew past.
+   * If a stop definitively cannot be transmitted, the motor will run to its end of travel:
+   * the state assumes that extreme instead of keeping a position the motor blew past.
    */
-  private sendStopExpectingMotion(increasing?: boolean) {
+  private onStopLost(increasing: boolean): () => void {
     const generation = this.moveGeneration;
-    this.sendCommand('stop', {
-      onFail: () => {
-        if (increasing === undefined || generation !== this.moveGeneration) {
-          return;
-        }
-        const extreme = increasing ? 100 : 0;
-        this.platform.log.error(
-          `[${this.shutter.name}] stop frame lost — the motor will run to its end of travel; assuming ${extreme}%.`,
-        );
-        this.state.currentPosition = extreme;
-        this.state.targetPosition = extreme;
-        this.setPositionState(this.platform.Characteristic.PositionState.STOPPED);
-        this.syncCharacteristics(true);
-      },
-    });
+    return () => {
+      if (generation !== this.moveGeneration) {
+        return;
+      }
+      const extreme = increasing ? 100 : 0;
+      this.platform.log.error(
+        `[${this.shutter.name}] stop frame lost — the motor will run to its end of travel; assuming ${extreme}%.`,
+      );
+      this.settle(extreme);
+    };
+  }
+
+  /** The motor never received a refused frame: a newer order has nothing to counter. */
+  private dropRefusedMove() {
+    if (this.pending?.refused) {
+      this.pending.rollBack();
+    }
   }
 
   private clearAckFallback() {
@@ -514,55 +576,56 @@ export class ShutterAccessory {
     }
   }
 
-  private clearDispatchTimers() {
-    for (const timer of this.dispatchTimers) {
-      clearTimeout(timer);
-    }
-    this.dispatchTimers = [];
-  }
-
   get isMoving(): boolean {
-    return this.moveTimeout !== undefined || this.pendingAck;
+    return this.run !== undefined || this.pending !== undefined;
   }
 
   private stopMovement() {
-    // For a group, members may be moving (individually dispatched) even when the
-    // group's own simulation is idle. Never send a stop when nothing moves at all:
-    // a stray RTS "stop" frame on an idle motor triggers its "my" favourite move.
-    const anyMemberMoving = (this.shutter.members ?? [])
-      .some((id) => this.platform.shutterHandler(id)?.isMoving === true);
-    if (!this.moveTimeout && !this.pendingAck && !anyMemberMoving) {
-      return;
+    const members = this.members();
+    const shutters = [this, ...members];
+    for (const shutter of shutters) {
+      clearTimeout(shutter.dispatchTimer);
+      shutter.dropRefusedMove();
     }
-    this.moveGeneration++;
-    this.clearAckFallback();
-    this.pendingAck = false;
-    this.clearDispatchTimers();
-    const previousIncreasing = this.moveIncreasing;
-    if (this.moveTimeout) {
-      clearTimeout(this.moveTimeout);
-      this.moveTimeout = undefined;
-      this.state.currentPosition = this.estimateCurrentPosition();
-    }
-    this.sendStopExpectingMotion(previousIncreasing ?? undefined);
-    this.state.targetPosition = this.state.currentPosition;
-    this.moveIncreasing = null;
-    this.setPositionState(this.platform.Characteristic.PositionState.STOPPED);
-    this.syncCharacteristics(true);
-
     // Freeze member simulations too — this also cancels their pending timed stops
-    // (which would otherwise land on stopped motors and trigger "my" moves).
-    this.forEachMember((member) => member.followStop());
+    // (which would otherwise land on stopped motors and trigger "my" moves). Members may
+    // be moving (individually dispatched) even when the group's own simulation is idle.
+    const stops = shutters
+      .filter((shutter) => shutter.isMoving)
+      .map((shutter) => ({ shutter, onLost: shutter.freeze(), order: shutter.moveGeneration }));
+    const memberStops = stops.filter(({ shutter }) => shutter !== this);
+    const stopOneByOne = () => memberStops
+      .filter(({ shutter, order }) => shutter.moveGeneration === order)
+      .forEach(({ shutter, onLost }) => shutter.sendCommand('stop', { onFail: onLost }));
+
+    if (memberStops.length < members.length) {
+      // Never send a stop to a shutter at rest, as the group's frame would: a stray RTS
+      // "stop" frame on an idle motor triggers its "my" favourite move.
+      stopOneByOne();
+    } else if (stops.length > 0) {
+      this.sendCommand('stop', {
+        onRetry: () => {
+          if (memberStops.every(({ shutter, order }) => shutter.moveGeneration === order)) {
+            return true;
+          }
+          // A member got a newer order in the meantime, which the group's stop would cut.
+          stopOneByOne();
+          return false;
+        },
+        onFail: () => stops.forEach(({ onLost }) => onLost()),
+      });
+    }
   }
 
   private estimateCurrentPosition(): number {
-    if (this.moveIncreasing === null || this.moveFullDurationSeconds <= 0) {
+    if (!this.run || this.run.fullDurationSeconds <= 0) {
       return this.state.currentPosition;
     }
-    const elapsedSeconds = (Date.now() - this.moveStartedAt) / 1000;
-    const deltaPercent = (elapsedSeconds / this.moveFullDurationSeconds) * 100;
-    const signedDelta = this.moveIncreasing ? deltaPercent : -deltaPercent;
-    return Math.max(0, Math.min(100, Math.round(this.moveStartPosition + signedDelta)));
+    const { startedAt, startPosition, increasing, fullDurationSeconds } = this.run;
+    const elapsedSeconds = (Date.now() - startedAt) / 1000;
+    const deltaPercent = (elapsedSeconds / fullDurationSeconds) * 100;
+    const signedDelta = increasing ? deltaPercent : -deltaPercent;
+    return Math.max(0, Math.min(100, Math.round(startPosition + signedDelta)));
   }
 
   /** deviceId format: 0xID/unitCode — ID 0x00001-0xFFFFF, unitCode 0-4 (RFY subtype). */
@@ -583,20 +646,16 @@ export class ShutterAccessory {
    *   (up to 2 times, 500 ms apart; re-sending up/down is harmless)
    * - missing confirmation on a *stop* → treated as sent, never re-sent (a duplicate
    *   stop reaching an idle motor triggers its "my" favourite move)
-   * - refused, but superseded by a newer command meanwhile → dropped: re-sending it would
-   *   undo that command
+   * - refused, but superseded by a newer command meanwhile → dropped (onFail): re-sending it
+   *   would undo that command
    * - definitive failure → StatusFault raised + onFail
    */
-  private sendCommand(
-    command: RtsDirection | 'stop',
-    hooks?: { onAck?: () => void; onFail?: () => void },
-    retriesLeft = 2,
-  ) {
+  private sendCommand(command: RtsDirection | 'stop', hooks: CommandHooks = {}, retriesLeft = 2) {
     const generation = this.moveGeneration;
     const superseded = () => generation !== this.moveGeneration;
     if (!this.operational || !this.rfy) {
       this.platform.log.warn(`[${this.shutter.name}] Ignoring "${command}": shutter is not operational (bad deviceId or RFXtrx unavailable).`);
-      hooks?.onFail?.();
+      hooks.onFail?.();
       return;
     }
     this.platform.log.debug(`[${this.shutter.name}] RFY command: ${command} (${this.shutter.deviceId})`);
@@ -606,12 +665,12 @@ export class ShutterAccessory {
     } catch (err) {
       this.platform.log.error(`[${this.shutter.name}] RFY command "${command}" failed:`, (err as Error)?.message ?? err);
       this.setFault(true);
-      hooks?.onFail?.();
+      hooks.onFail?.();
       return;
     }
     if (typeof seqnbr !== 'number') {
       // No sequence tracking available: stay optimistic (pre-2.x lib behaviour).
-      hooks?.onAck?.();
+      hooks.onAck?.();
       return;
     }
     this.platform.registerPendingCommand(seqnbr, this.shutter.name, command, (outcome: CommandOutcome) => {
@@ -619,23 +678,31 @@ export class ShutterAccessory {
         if (outcome === 'ack') {
           this.setFault(false);
         }
-        hooks?.onAck?.();
+        hooks.onAck?.();
         return;
       }
       if (superseded()) {
+        hooks.onFail?.();
         return;
       }
       if (retriesLeft > 0) {
         this.platform.log.warn(`[${this.shutter.name}] Re-sending "${command}" in 500 ms (${retriesLeft} attempt(s) left).`);
+        hooks.onRefused?.(outcome === 'failed');
         setTimeout(() => {
-          if (!superseded()) {
-            this.sendCommand(command, hooks, retriesLeft - 1);
+          if (superseded()) {
+            hooks.onFail?.();
+            return;
           }
+          if (hooks.onRetry && !hooks.onRetry()) {
+            return;
+          }
+          hooks.onRefused?.(false);
+          this.sendCommand(command, hooks, retriesLeft - 1);
         }, 500);
         return;
       }
       this.setFault(true);
-      hooks?.onFail?.();
+      hooks.onFail?.();
     });
   }
 

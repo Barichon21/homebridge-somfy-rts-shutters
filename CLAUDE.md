@@ -42,16 +42,24 @@ envoie un `stop` au bon moment pour les positions intermédiaires.
   crée pas de nouvel accessoire). Les logs gardent le nom brut de la config. Banc de test
   réaliste : vrai Homebridge (`homebridge -U <stockage> -P <dossier de plugins> -I`) avec
   un `tty` bidon — le plugin enregistre quand même ses accessoires.
-- 0 % et 100 % toujours émis (v0.5.5) : dans `startSimulatedMove`, le raccourci « déjà en
+- 0 % et 100 % toujours émis (v0.5.5) : dans `prepareMove`, le raccourci « déjà en
   position » ne vaut que pour les cibles intermédiaires et les membres qui suivent un
   groupe. La simulation ignore tout de la télécommande murale ; une course complète est
   absolue, et sans effet sur un moteur déjà en butée. Ne pas remettre ce raccourci (ni un
   `stop` à la place) pour 0/100.
 - Confirmations tardives ou refusées (v0.5.6) : un mouvement n'a qu'un seul chrono
-  (`scheduleStop` annule le précédent) et une trame refusée n'est ré-émise que si aucun
+  (`startRun` annule le précédent) et une trame refusée n'est ré-émise que si aucun
   ordre plus récent n'est arrivé (`moveGeneration`). `ACK_FALLBACK_MS` doit rester
   au-dessus du délai de la bibliothèque `rfxcom` (12 s) : avec 4 s, un boîtier un peu lent
   à qui l'on demandait 50 % pour tout le groupe envoyait deux `stop` au même volet.
+- Mouvement en cours et ordre en attente (v0.5.7) : `run` est ce que fait le moteur
+  d'après les trames confirmées, `pending` le dernier ordre tant que sa trame ne l'est
+  pas. Une trame refusée ne change rien : `run` continue, avec son `stop`. Un groupe et ses
+  membres partagent la trame du groupe, donc son sort : `startMove` appelle `begin()` ou
+  `rollBack()` sur tous à la fois. Ne jamais lancer le chrono d'un membre avant la
+  confirmation, sinon « tout fermer » refusé affiche une maison fermée. Avant de ré-émettre
+  une trame de groupe (`up`, `down` ou `stop`), vérifier aussi que ses membres n'ont pas
+  reçu un ordre plus récent.
 - `rfxcom@^2.6.1` est requis (2.6.0 = premier support du nouveau matériel RFX-433,
   firmwareType 0x14). Ne pas rétrograder.
 - Note npm : `@serialport/bindings-cpp` a un script d'install natif (`node-gyp-build`)

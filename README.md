@@ -207,11 +207,15 @@ quotidienne vers la position 100 %.
 ### Calibrer `openDurationSeconds` / `closeDurationSeconds`
 
 Chronomètre chaque volet en conditions réelles avec `scripts/jog.js` (commande `up`
-puis `down`, du bas jusqu'en haut et inversement), et renseigne les durées mesurées
-+ 1 à 2 secondes de marge. Comme les moteurs RTS ont leurs propres fins de course,
-aller à 0% ou 100% ne déclenche pas de `stop` explicite du plugin (le moteur
-s'arrête tout seul) — ça permet de re-synchroniser la position simulée avec la
-réalité à chaque ouverture/fermeture complète.
+puis `down`, du bas jusqu'en haut et inversement), et renseigne les durées mesurées,
+**sans marge** : une marge fait dépasser toutes les positions intermédiaires. Comme les
+moteurs RTS ont leurs propres fins de course, aller à 0% ou 100% ne déclenche pas de
+`stop` explicite du plugin (le moteur s'arrête tout seul) — ça permet de re-synchroniser
+la position simulée avec la réalité à chaque ouverture/fermeture complète.
+
+À 5 % ou moins d'une butée, le volet va aussi jusqu'à la butée : le fermer à 3 % le ferme
+complètement, l'ouvrir à 97 % l'ouvre complètement. Si près, le `stop` pourrait atteindre
+un moteur déjà arrêté, ce qui déclenche sa position favorite « my ».
 
 ### `forceCloseAtStartup`
 
@@ -236,14 +240,16 @@ Comportement (« dispatch hybride ») :
 - **Cible 0 % ou 100 %** : une **seule trame radio** part via la télécommande de groupe —
   départ parfaitement synchrone, et les butées moteur garantissent l'exactitude quel que
   soit le point de départ de chacun. Les membres suivent en simulation (aucune trame
-  supplémentaire).
+  supplémentaire) : leur chrono démarre quand le RFXtrx confirme la trame, et s'il la
+  refuse trois fois, ils reviennent à leur position en même temps que le groupe.
 - **Cible intermédiaire (1-99 %)** : une trame de groupe unique ferait courir tous les
   moteurs pendant la même durée — impossible d'amener des volets partis de positions
   différentes au même pourcentage. Le plugin **commande alors chaque membre
   individuellement** (sa trame, son stop chronométré avec ses durées) : chacun atteint
   réellement la position demandée.
-- **HoldPosition sur le groupe** : un seul stop radio (la télécommande de groupe arrête
-  physiquement tous les moteurs), les simulations des membres se figent, et leurs stops
+- **HoldPosition sur le groupe** : un seul stop radio si tous les membres sont en mouvement
+  (la télécommande de groupe arrête physiquement tous les moteurs), sinon un stop pour
+  chacun de ceux qui bougent. Les simulations des membres se figent, et leurs stops
   programmés sont annulés — jamais de trame « stop » sur un moteur à l'arrêt (elle
   déclencherait sa position favorite « my »).
 - Quand un membre bouge individuellement, le groupe affiche la **moyenne** de ses membres.

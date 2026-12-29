@@ -20,6 +20,12 @@ La 0.5.6 n'a pas été publiée sur npm : cette version apporte aussi ses correc
 - **Plus de `stop` vers un volet à l'arrêt, qui l'envoie sur sa position favorite « my »**,
   quand HoldPosition suit de près un ordre refusé, ou vise un groupe dont seuls certains
   membres bougent.
+- **À 5 % ou moins d'une butée, un volet va jusqu'à la butée** (fermer à 3 %, ouvrir à
+  97 %), et Maison affiche 0 ou 100 %. Le `stop` pouvait partir après la butée et envoyer
+  le volet sur sa position favorite « my ».
+- **Durées à renseigner sans marge.** Si les tiennes comprennent la marge de 1 à 2 s que le
+  README conseillait, retire-la : elle fait dépasser toutes les positions intermédiaires,
+  et un `stop` peut encore partir trop tard entre 6 et 11 % ou entre 89 et 94 %.
 - Un groupe affiche toujours la moyenne de ses membres une fois qu'ils sont tous à l'arrêt.
 
 ## 0.5.6 (2026-12-29)

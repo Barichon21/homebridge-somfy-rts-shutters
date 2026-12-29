@@ -207,11 +207,15 @@ quotidienne vers la position 100 %.
 ### Calibrer `openDurationSeconds` / `closeDurationSeconds`
 
 Chronomètre chaque volet en conditions réelles avec `scripts/jog.js` (commande `up`
-puis `down`, du bas jusqu'en haut et inversement), et renseigne les durées mesurées
-+ 1 à 2 secondes de marge. Comme les moteurs RTS ont leurs propres fins de course,
-aller à 0% ou 100% ne déclenche pas de `stop` explicite du plugin (le moteur
-s'arrête tout seul) — ça permet de re-synchroniser la position simulée avec la
-réalité à chaque ouverture/fermeture complète.
+puis `down`, du bas jusqu'en haut et inversement), et renseigne les durées mesurées,
+**sans marge** : une marge fait dépasser toutes les positions intermédiaires. Comme les
+moteurs RTS ont leurs propres fins de course, aller à 0% ou 100% ne déclenche pas de
+`stop` explicite du plugin (le moteur s'arrête tout seul) — ça permet de re-synchroniser
+la position simulée avec la réalité à chaque ouverture/fermeture complète.
+
+À 5 % ou moins d'une butée, le volet va aussi jusqu'à la butée : le fermer à 3 % le ferme
+complètement, l'ouvrir à 97 % l'ouvre complètement. Si près, le `stop` pourrait atteindre
+un moteur déjà arrêté, ce qui déclenche sa position favorite « my ».
 
 ### `forceCloseAtStartup`
 

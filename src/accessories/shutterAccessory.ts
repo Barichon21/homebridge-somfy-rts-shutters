@@ -18,6 +18,21 @@ type RtsDirection = 'up' | 'down';
  */
 const ACK_FALLBACK_MS = 13000;
 
+/** How close to an end limit (in %) a run is never stopped, see reachableTarget(). */
+const END_ZONE = 5;
+
+/**
+ * Where a move from this position really ends. Just before an end limit, the timed stop could
+ * reach a motor already at rest there, which triggers its "my" favourite move: it runs to the
+ * limit instead. Moving away from the limit, any target can be reached.
+ */
+const reachableTarget = (target: number, from: number): number => {
+  if (target > from && target >= 100 - END_ZONE) {
+    return 100;
+  }
+  return target < from && target <= END_ZONE ? 0 : target;
+};
+
 /** A run of the motor, started by a confirmed frame: its position is estimated from it. */
 interface Run {
   target: number;
@@ -36,6 +51,7 @@ interface Run {
 interface PendingMove {
   command: RtsDirection;
   increasing: boolean;
+  timedStop: boolean;
   /** The box refused the frame, which waits to be sent again: no motor has received it. */
   refused: boolean;
   /** The frame went out: the motor starts now. */
@@ -332,16 +348,17 @@ export class ShutterAccessory {
    * not this accessory's own (member following a group, group commanding its members one by
    * one). Returns nothing when there is no move to make.
    */
-  private prepareMove(target: number, emitRf: boolean): PendingMove | undefined {
+  private prepareMove(requested: number, emitRf: boolean): PendingMove | undefined {
     clearTimeout(this.dispatchTimer);
     this.dropRefusedMove();
+    const position = this.estimateCurrentPosition();
+    const target = reachableTarget(requested, position);
 
     // Being on target in the simulation proves nothing: the motor may have been moved with
     // its own remote, which RTS never reports. A full run (0 or 100) is therefore always
     // sent: it is absolute, and a no-op on a motor already at that end limit. There is no
     // such command for an intermediate position, where the simulation has to be trusted.
     const alwaysSend = emitRf && (target === 0 || target === 100);
-    const position = this.estimateCurrentPosition();
 
     if (position === target && !this.isMoving && !alwaysSend) {
       // Nothing to send, so not a new move: the stop that ended the last one may still be
@@ -364,11 +381,16 @@ export class ShutterAccessory {
     // HomeKit PositionState; the RTS command only depends on it and on `reversed`.
     // 100 is always an opening, even when sent again from 100.
     const increasing = target === 100 || target > position;
+    // Somfy RTS motors have their own end-of-travel limit switches, so when the
+    // target is a full open/close we don't need to (and shouldn't) send an explicit
+    // "stop": we just let the full run finish and mark the state as STOPPED for HomeKit.
+    const timedStop = emitRf && target !== 0 && target !== 100;
     let startPosition: number | undefined;
 
     const move: PendingMove = {
       command: increasing !== !!this.shutter.reversed ? 'up' : 'down',
       increasing,
+      timedStop,
       refused: false,
       begin: () => {
         if (superseded()) {
@@ -390,10 +412,7 @@ export class ShutterAccessory {
           startPosition,
           startedAt: Date.now(),
           fullDurationSeconds: increasing ? this.shutter.openDurationSeconds : this.shutter.closeDurationSeconds,
-          // Somfy RTS motors have their own end-of-travel limit switches, so when the
-          // target is a full open/close we don't need to (and shouldn't) send an explicit
-          // "stop": we just let the full run finish and mark the state as STOPPED for HomeKit.
-          timedStop: emitRf && target !== 0 && target !== 100,
+          timedStop,
         });
       },
       rollBack: () => {
@@ -470,7 +489,7 @@ export class ShutterAccessory {
         move.refused = refused;
       }),
       onRetry: () => {
-        if (!this.isMoving && target !== 0 && target !== 100) {
+        if (!this.isMoving && own.timedStop) {
           // The run started without a confirmation is over, and its stop was sent: this
           // frame would now start the motor again, with nobody to stop it.
           this.setFault(true);
@@ -516,8 +535,9 @@ export class ShutterAccessory {
   /** Ends the run at this position, with a stop if the motor needs one there. */
   private finishRun(position: number) {
     const run = this.run;
-    this.settle(position);
-    if (run?.timedStop && position > 0 && position < 100) {
+    const end = run ? reachableTarget(position, run.startPosition) : position;
+    this.settle(end);
+    if (run?.timedStop && end !== 0 && end !== 100) {
       this.sendCommand('stop', { onFail: this.onStopLost(run.increasing) });
     }
   }

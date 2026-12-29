@@ -48,13 +48,13 @@
               "title": "Full open duration (seconds)",
               "type": "number",
               "default": 25,
-              "description": "Time for a full opening run, closed (0%) to open (100%) — measured on the shutter itself, regardless of which RF command triggers it."
+              "description": "Time for a full opening run, closed (0%) to open (100%) — measured on the shutter itself, without any margin, regardless of which RF command triggers it."
             },
             "closeDurationSeconds": {
               "title": "Full close duration (seconds)",
               "type": "number",
               "default": 25,
-              "description": "Time for a full closing run, open (100%) to closed (0%) — measured on the shutter itself, regardless of which RF command triggers it."
+              "description": "Time for a full closing run, open (100%) to closed (0%) — measured on the shutter itself, without any margin, regardless of which RF command triggers it."
             },
             "forceCloseAtStartup": {
               "title": "Force close at Homebridge startup",

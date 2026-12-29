@@ -60,6 +60,10 @@ envoie un `stop` au bon moment pour les positions intermédiaires.
   confirmation, sinon « tout fermer » refusé affiche une maison fermée. Avant de ré-émettre
   une trame de groupe (`up`, `down` ou `stop`), vérifier aussi que ses membres n'ont pas
   reçu un ordre plus récent.
+- Près des butées (v0.5.7) : à 5 % ou moins d'une butée, en allant vers elle, le volet va
+  jusqu'au bout sans `stop` (`reachableTarget`). Un `stop` reçu par un moteur déjà en butée
+  déclenche sa position favorite « my ». Une marge sur les durées a le même effet plus loin
+  de la butée : ne plus en conseiller.
 - `rfxcom@^2.6.1` est requis (2.6.0 = premier support du nouveau matériel RFX-433,
   firmwareType 0x14). Ne pas rétrograder.
 - Note npm : `@serialport/bindings-cpp` a un script d'install natif (`node-gyp-build`)
@@ -100,7 +104,7 @@ envoie un `stop` au bon moment pour les positions intermédiaires.
    unitCode 0–4. Un deviceId distinct par volet, à noter. Même deviceId sur plusieurs
    moteurs = groupe. Schéma conseillé : `0x00001/1`, `0x00001/2`, …
 5. Chronométrer montée et descente complètes de chaque volet (les deux durées diffèrent
-   souvent) → `openDurationSeconds`/`closeDurationSeconds`.
+   souvent) → `openDurationSeconds`/`closeDurationSeconds`, sans marge.
 6. Configurer la plateforme `SomfyRTSShutters` dans la config Homebridge (schéma UI
    dispo via config.schema.json), installer le plugin (`npm link` ou
    `npm install /chemin/vers/le/dossier` depuis le dossier Homebridge), redémarrer.

@@ -11,6 +11,13 @@ import { CommandOutcome, SomfyRTSShuttersPlatform, ShutterConfig } from '../plat
 
 type RtsDirection = 'up' | 'down';
 
+/**
+ * How long to wait for the RFXtrx to confirm a frame before starting the run clock anyway.
+ * The box sends frames one by one, so it can need several seconds when a few shutters are
+ * commanded together: only give up after the rfxcom library itself has (12 s).
+ */
+const ACK_FALLBACK_MS = 13000;
+
 interface PersistedState {
   currentPosition: number;
   targetPosition: number;
@@ -329,6 +336,20 @@ export class ShutterAccessory {
 
   /** Shared movement engine; emitRf=false when mirroring a group command. */
   private startSimulatedMove(target: number, emitRf: boolean) {
+    // Being on target in the simulation proves nothing: the motor may have been moved with
+    // its own remote, which RTS never reports. A full run (0 or 100) is therefore always
+    // sent: it is absolute, and a no-op on a motor already at that end limit. There is no
+    // such command for an intermediate position, where the simulation has to be trusted.
+    const alwaysSend = emitRf && (target === 0 || target === 100);
+
+    const atRestOnTarget =
+      !this.isMoving && this.state.currentPosition === target && this.state.targetPosition === target;
+    if (atRestOnTarget && emitRf && !alwaysSend) {
+      // Nothing to send, so not a new move: the stop that ended the last one may still be
+      // waiting to be re-sent, and must not be dropped as superseded.
+      return;
+    }
+
     this.moveGeneration++;
     const generation = this.moveGeneration;
     this.clearAckFallback();
@@ -347,12 +368,6 @@ export class ShutterAccessory {
     this.moveIncreasing = null;
 
     this.state.targetPosition = target;
-
-    // Being on target in the simulation proves nothing: the motor may have been moved with
-    // its own remote, which RTS never reports. A full run (0 or 100) is therefore always
-    // sent: it is absolute, and a no-op on a motor already at that end limit. There is no
-    // such command for an intermediate position, where the simulation has to be trusted.
-    const alwaysSend = emitRf && (target === 0 || target === 100);
 
     if (this.state.currentPosition === target && !alwaysSend) {
       // The motor may still be physically running — or about to (frame in flight):
@@ -408,8 +423,14 @@ export class ShutterAccessory {
         if (generation !== this.moveGeneration) {
           return;
         }
+        // Nothing was emitted, so nothing moved: drop the run clock too, in case the
+        // fallback had started it (its timed stop would reach an idle motor).
+        this.moveGeneration++;
         this.clearAckFallback();
         this.pendingAck = false;
+        clearTimeout(this.moveTimeout);
+        this.moveTimeout = undefined;
+        this.moveIncreasing = null;
         this.platform.log.error(
           `[${this.shutter.name}] "${command}" could not be transmitted — rolling the simulated position back to ${previousPosition}%.`,
         );
@@ -424,9 +445,9 @@ export class ShutterAccessory {
       if (generation !== this.moveGeneration) {
         return;
       }
-      this.platform.log.warn(`[${this.shutter.name}] No RFXtrx response after 4 s — starting the run timer anyway.`);
+      this.platform.log.warn(`[${this.shutter.name}] No RFXtrx response after ${ACK_FALLBACK_MS / 1000} s — starting the run timer anyway.`);
       begin();
-    }, 4000);
+    }, ACK_FALLBACK_MS);
   }
 
   /** Starts the calibrated run clock (called at ACK time for RF-emitting moves). */
@@ -447,6 +468,9 @@ export class ShutterAccessory {
   }
 
   private scheduleStop(delayMs: number, finalPosition: number, sendStopCommand = false, increasing?: boolean) {
+    // Never two clocks for one move: an ACK arriving after the fallback restarts the clock,
+    // because the motor only starts now.
+    clearTimeout(this.moveTimeout);
     this.moveTimeout = setTimeout(() => {
       this.moveTimeout = undefined;
       if (sendStopCommand) {
@@ -559,6 +583,8 @@ export class ShutterAccessory {
    *   (up to 2 times, 500 ms apart; re-sending up/down is harmless)
    * - missing confirmation on a *stop* → treated as sent, never re-sent (a duplicate
    *   stop reaching an idle motor triggers its "my" favourite move)
+   * - refused, but superseded by a newer command meanwhile → dropped: re-sending it would
+   *   undo that command
    * - definitive failure → StatusFault raised + onFail
    */
   private sendCommand(
@@ -566,6 +592,8 @@ export class ShutterAccessory {
     hooks?: { onAck?: () => void; onFail?: () => void },
     retriesLeft = 2,
   ) {
+    const generation = this.moveGeneration;
+    const superseded = () => generation !== this.moveGeneration;
     if (!this.operational || !this.rfy) {
       this.platform.log.warn(`[${this.shutter.name}] Ignoring "${command}": shutter is not operational (bad deviceId or RFXtrx unavailable).`);
       hooks?.onFail?.();
@@ -594,9 +622,16 @@ export class ShutterAccessory {
         hooks?.onAck?.();
         return;
       }
+      if (superseded()) {
+        return;
+      }
       if (retriesLeft > 0) {
         this.platform.log.warn(`[${this.shutter.name}] Re-sending "${command}" in 500 ms (${retriesLeft} attempt(s) left).`);
-        setTimeout(() => this.sendCommand(command, hooks, retriesLeft - 1), 500);
+        setTimeout(() => {
+          if (!superseded()) {
+            this.sendCommand(command, hooks, retriesLeft - 1);
+          }
+        }, 500);
         return;
       }
       this.setFault(true);

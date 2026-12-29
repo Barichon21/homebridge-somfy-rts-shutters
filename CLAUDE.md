@@ -47,6 +47,11 @@ envoie un `stop` au bon moment pour les positions intermédiaires.
   groupe. La simulation ignore tout de la télécommande murale ; une course complète est
   absolue, et sans effet sur un moteur déjà en butée. Ne pas remettre ce raccourci (ni un
   `stop` à la place) pour 0/100.
+- Confirmations tardives ou refusées (v0.5.6) : un mouvement n'a qu'un seul chrono
+  (`scheduleStop` annule le précédent) et une trame refusée n'est ré-émise que si aucun
+  ordre plus récent n'est arrivé (`moveGeneration`). `ACK_FALLBACK_MS` doit rester
+  au-dessus du délai de la bibliothèque `rfxcom` (12 s) : avec 4 s, un boîtier un peu lent
+  à qui l'on demandait 50 % pour tout le groupe envoyait deux `stop` au même volet.
 - `rfxcom@^2.6.1` est requis (2.6.0 = premier support du nouveau matériel RFX-433,
   firmwareType 0x14). Ne pas rétrograder.
 - Note npm : `@serialport/bindings-cpp` a un script d'install natif (`node-gyp-build`)

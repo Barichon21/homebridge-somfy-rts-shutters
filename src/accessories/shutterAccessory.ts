@@ -293,7 +293,7 @@ export class ShutterAccessory {
    */
   refreshFromMembers(settledDeviceId: string) {
     const members = this.shutter.members ?? [];
-    if (!members.includes(settledDeviceId) || this.moveTimeout) {
+    if (!members.includes(settledDeviceId) || this.isMoving) {
       return;
     }
     const positions = members
@@ -348,7 +348,13 @@ export class ShutterAccessory {
 
     this.state.targetPosition = target;
 
-    if (this.state.currentPosition === target) {
+    // Being on target in the simulation proves nothing: the motor may have been moved with
+    // its own remote, which RTS never reports. A full run (0 or 100) is therefore always
+    // sent: it is absolute, and a no-op on a motor already at that end limit. There is no
+    // such command for an intermediate position, where the simulation has to be trusted.
+    const alwaysSend = emitRf && (target === 0 || target === 100);
+
+    if (this.state.currentPosition === target && !alwaysSend) {
       // The motor may still be physically running — or about to (frame in flight):
       // it must be countered with an explicit stop.
       if ((wasMoving || wasPending) && emitRf) {
@@ -361,7 +367,8 @@ export class ShutterAccessory {
 
     // Logical travel (position increasing = opening) drives the duration and the
     // HomeKit PositionState; the RTS command only depends on it and on `reversed`.
-    const increasing = target > this.state.currentPosition;
+    // 100 is always an opening, even when sent again from 100.
+    const increasing = target === 100 || target > this.state.currentPosition;
     const command: RtsDirection = increasing !== !!this.shutter.reversed ? 'up' : 'down';
     const fullDurationSeconds =
       increasing ? this.shutter.openDurationSeconds : this.shutter.closeDurationSeconds;

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.6 (2026-12-29)
+
+- **Plus de `stop` en double quand le RFXtrx confirme tard.** Il émet les trames une par
+  une et peut mettre plusieurs secondes à confirmer la dernière quand plusieurs volets
+  partent ensemble. Au-delà de 4 s (« No RFXtrx response after 4 s » dans les logs), le
+  chrono démarrait sans attendre, puis une seconde fois à la confirmation : le second
+  `stop` pouvait envoyer un volet déjà arrêté sur sa position favorite « my », ou couper
+  l'ordre suivant. Un mouvement n'a plus qu'un seul chrono, et le filet anti-gel attend
+  13 s, soit plus que le délai de la bibliothèque `rfxcom` (12 s).
+- **Une trame refusée n'est plus ré-émise si un ordre plus récent est arrivé entre-temps** :
+  un `up` ré-émis rouvrait un volet que l'on venait de refermer (Maison l'affichait fermé),
+  un `stop` ré-émis coupait le mouvement suivant.
+- Après l'échec définitif d'une trame, le chrono éventuellement déjà lancé est annulé : son
+  `stop` partait vers un moteur resté immobile.
+
 ## 0.5.5 (2026-12-29)
 
 - **0 % et 100 % sont toujours émis**, même quand le plugin pense que le volet y est

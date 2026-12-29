@@ -283,7 +283,9 @@ fonctionnalité est désactivée. Une panne du broker n'affecte pas le pilotage 
 
 - Pas de retour de position réel : si le volet est aussi actionné par sa télécommande
   d'origine en dehors de Homebridge, la position simulée dérive jusqu'à la prochaine
-  course complète (0% ou 100%).
+  course complète (0% ou 100%) demandée depuis HomeKit. Ces deux ordres sont **toujours
+  émis**, même si Maison affiche déjà le volet fermé (ou ouvert). Une position
+  intermédiaire, elle, n'est pas ré-émise si le plugin pense que le volet y est déjà.
 - Si le RFXCOM est remplacé ou réinitialisé, les compteurs de rolling code repartent
   de zéro : chaque volet devra être ré-appairé.
 - Si tu migres un jour depuis un vieux RFXtrx vers le RFX-433EMC, ré-appaire chaque

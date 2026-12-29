@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.5 (2026-12-29)
+
+- **0 % et 100 % sont toujours émis**, même quand le plugin pense que le volet y est
+  déjà. Le RTS ne signale jamais une manœuvre faite à la télécommande murale : ensuite,
+  Maison affichait encore « fermé » et « tout fermer » n'envoyait aucune trame. Vaut pour
+  un volet seul comme pour un groupe (toujours une seule trame de groupe) ; la trame est
+  sans effet sur un moteur déjà en butée. Le même raccourci ignorait aussi « tout fermer »
+  pendant qu'un volet du groupe s'ouvrait, ou après un refus de la trame de groupe par le
+  RFXtrx : le volet restait ouvert et Maison l'affichait fermé.
+- Ouvrir puis refermer aussitôt un volet fermé envoie `down`, au lieu d'un `stop` qui le
+  laissait entrouvert.
+- Un groupe n'est plus recalé sur la moyenne de ses membres pendant qu'il attend l'accusé
+  d'émission de sa propre trame : sa cible était écrasée, et il pouvait rester affiché
+  « Ouverture… ».
+- Inchangé : une position intermédiaire (1-99 %) n'est pas ré-émise si le plugin pense que
+  le volet y est déjà (aucun ordre RTS ne vise une position intermédiaire absolue).
+
 ## 0.5.4 (2026-12-20)
 
 - **Plus d'avertissement HAP-NodeJS sur `Status Fault`** à la création d'un volet :
